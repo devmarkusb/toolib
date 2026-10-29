@@ -8,9 +8,12 @@
 #include "../config.hpp"
 #include "mb/ul/ul.hpp"
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -269,9 +272,26 @@ void ChartAxis<QuValueType>::expect_proper_setup() const {
 template <typename QuValueType>
 void ChartAxis<QuValueType>::ensure_proper_min_max(QuValueType& min_qu_val, QuValueType& max_qu_val) {
     UL_EXPECT_THROW(min_qu_val <= max_qu_val);
+    if constexpr (std::is_floating_point_v<QuValueType>)
+        UL_EXPECT_THROW(std::isfinite(min_qu_val) && std::isfinite(max_qu_val));
     if (ul::almost_equal_alltypes(min_qu_val, max_qu_val, expected_ulp_difference_minmax)) {
-        min_qu_val -= 1;
-        max_qu_val += 1;
+        if constexpr (std::is_floating_point_v<QuValueType>) {
+            const auto lower = min_qu_val - QuValueType{1};
+            const auto upper = max_qu_val + QuValueType{1};
+            if (std::isfinite(lower) && std::isfinite(upper) && lower < min_qu_val && upper > max_qu_val) {
+                min_qu_val = lower;
+                max_qu_val = upper;
+            } else {
+                const auto padding = std::max(
+                    QuValueType{1},
+                    std::max(std::abs(min_qu_val), std::abs(max_qu_val)) * static_cast<QuValueType>(0.01));
+                min_qu_val = std::max(std::numeric_limits<QuValueType>::lowest(), min_qu_val - padding);
+                max_qu_val = std::min(std::numeric_limits<QuValueType>::max(), max_qu_val + padding);
+            }
+        } else {
+            min_qu_val -= 1;
+            max_qu_val += 1;
+        }
     }
 }
 
@@ -284,6 +304,11 @@ void ChartAxis<QuValueType>::calc_scaling(const QuValueType& min_qu_val, const Q
     this->tick_end_qu_val_ = 0.0;
     std::tie(this->tick_start_qu_val_, this->tick_end_qu_val_) =
         calc_scale_tick_from_to(min_qu_val, max_qu_val, tick_step_qu_val_);
+    if constexpr (std::is_floating_point_v<QuValueType>) {
+        // Rounding an extreme finite value to the next tick can overflow.
+        this->tick_start_qu_val_ = std::max(this->tick_start_qu_val_, std::numeric_limits<QuValueType>::lowest());
+        this->tick_end_qu_val_ = std::min(this->tick_end_qu_val_, std::numeric_limits<QuValueType>::max());
+    }
     this->tick_count_ = ul::math::round_to<ScaleTickCount>((tick_end_qu_val_ - tick_start_qu_val_) / tick_step_qu_val_);
 }
 
